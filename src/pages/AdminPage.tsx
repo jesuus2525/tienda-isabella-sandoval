@@ -1,15 +1,15 @@
 import { useState, useEffect } from "react";
-import { supabase } from "../supabase/client";
+import { apiRequest, clearAdminToken, resolveImageUrl } from "../supabase/client";
 import { useTheme } from "../context/ThemeContext";
-import { 
-  Package, PlusCircle, UploadCloud, Search, Edit, Trash2, X, 
-  ClipboardList, LayoutDashboard, Palette, LogOut,  Eye, ArrowUpDown, Image as ImageIcon, Link as LinkIcon ,ShoppingCart
+import {
+  Package, PlusCircle, UploadCloud, Search, Edit, Trash2, X,
+  ClipboardList, LayoutDashboard, Palette, LogOut, Eye, ArrowUpDown, Image as ImageIcon, Link as LinkIcon, ShoppingCart
 } from "lucide-react";
 import { useNotification } from "../context/NotificationContext";
 export const AdminPage = () => {
   const { config, actualizarConfig } = useTheme();
   const [tabActiva, setTabActiva] = useState<'dashboard' | 'inventario' | 'pedidos' | 'personalizacion'>('dashboard');
-  
+
   const { notify } = useNotification();
   const mostrarNotificacion = (mensaje: string, tipo: 'exito' | 'error' = 'exito') => {
     notify({
@@ -19,7 +19,7 @@ export const AdminPage = () => {
       duration: 4000,
     });
   };
-// 👇 mensaje x se puede borrar
+  // 👇 mensaje x se puede borrar
   // Estados Inventario
   const [productos, setProductos] = useState<any[]>([]);
   const [busqueda, setBusqueda] = useState("");
@@ -45,7 +45,6 @@ export const AdminPage = () => {
   const [pedidos, setPedidos] = useState<any[]>([]);
   // Estados Pedidos
 
-  
   // 👇 AGREGA ESTA LÍNEA QUE FALTABA 👇
   const [pedidoSeleccionado, setPedidoSeleccionado] = useState<any | null>(null);
 
@@ -67,13 +66,32 @@ export const AdminPage = () => {
   }, []);
 
   const obtenerInventario = async () => {
-    const { data } = await supabase.from("productos").select("*");
-    if (data) setProductos(data);
+    try {
+      const data = await apiRequest<any[]>("/api/productos");
+      if (Array.isArray(data)) setProductos(data);
+    } catch (err) {
+      console.error("Error obteniendo inventario:", err);
+    }
   };
 
   const obtenerPedidos = async () => {
-    const { data } = await supabase.from("pedidos").select("*").order("created_at", { ascending: false });
-    if (data) setPedidos(data);
+    try {
+      const data = await apiRequest<any[]>("/api/pedidos", { auth: true });
+      if (Array.isArray(data)) setPedidos(data);
+    } catch (err) {
+      console.error("Error obteniendo pedidos:", err);
+    }
+  };
+
+  const subirArchivoAlServidor = async (file: File): Promise<string> => {
+    const formData = new FormData();
+    formData.append("file", file);
+    const res = await apiRequest<{ url: string }>("/api/upload", {
+      method: "POST",
+      body: formData,
+      auth: true,
+    });
+    return res.url;
   };
 
   const manejarSeleccionImagen = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -91,11 +109,7 @@ export const AdminPage = () => {
     try {
       let imagenUrl = modoEdicion ? modoEdicion.imagen : "";
       if (imagenArchivo) {
-        const filePath = `catalogo/${Date.now()}.${imagenArchivo.name.split('.').pop()}`;
-        const { error: uploadError } = await supabase.storage.from('productos').upload(filePath, imagenArchivo);
-        if (uploadError) throw uploadError;
-        const { data } = supabase.storage.from('productos').getPublicUrl(filePath);
-        imagenUrl = data.publicUrl;
+        imagenUrl = await subirArchivoAlServidor(imagenArchivo);
       }
 
       const arregloTonos = tonos ? tonos.split(',').map(t => t.trim()) : ["Único"];
@@ -104,7 +118,7 @@ export const AdminPage = () => {
       const payload = {
         nombre: nombre.toUpperCase(),
         precio: parseFloat(precio),
-        precio_al_mayor: parseFloat(precio_al_mayor),
+        precio_al_mayor: precio_al_mayor ? parseFloat(precio_al_mayor) : null,
         stock: parseInt(stock) || 0,
         tonos: arregloTonos,
         descripcion,
@@ -113,10 +127,18 @@ export const AdminPage = () => {
       };
 
       if (modoEdicion) {
-        await supabase.from("productos").update(payload).eq("id", modoEdicion.id);
+        await apiRequest(`/api/productos/${modoEdicion.id}`, {
+          method: "PUT",
+          body: JSON.stringify(payload),
+          auth: true,
+        });
         mostrarNotificacion("Producto actualizado con éxito");
       } else {
-        await supabase.from("productos").insert([payload]);
+        await apiRequest("/api/productos", {
+          method: "POST",
+          body: JSON.stringify(payload),
+          auth: true,
+        });
         mostrarNotificacion("Producto creado con éxito");
       }
 
@@ -142,38 +164,57 @@ export const AdminPage = () => {
     setModoEdicion(prod);
     setNombre(prod.nombre);
     setPrecio(prod.precio.toString());
-    setPrecio_al_mayor(prod.precio_al_mayor.toString());
+    setPrecio_al_mayor(prod.precio_al_mayor != null ? prod.precio_al_mayor.toString() : '');
     setStock(prod.stock.toString());
     setTonos(prod.tonos ? prod.tonos.join(', ') : '');
     setDescripcion(prod.descripcion || '');
-    setImagenPrevisualizacion(prod.imagen);
+    setImagenPrevisualizacion(resolveImageUrl(prod.imagen));
     setTabActiva('inventario');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
   const limpiarFormulario = () => {
-    setModoEdicion(null); setNombre(''); setPrecio('');setPrecio_al_mayor(''); setStock('10'); setTonos(''); setDescripcion(''); setImagenArchivo(null); setImagenPrevisualizacion(null);
+    setModoEdicion(null); setNombre(''); setPrecio(''); setPrecio_al_mayor(''); setStock('10'); setTonos(''); setDescripcion(''); setImagenArchivo(null); setImagenPrevisualizacion(null);
   };
 
   const eliminarProducto = async (id: number) => {
     if (!confirm("¿Eliminar este producto permanentemente?")) return;
-    await supabase.from("productos").delete().eq("id", id);
-    mostrarNotificacion("Producto eliminado");
-    obtenerInventario();
+    try {
+      await apiRequest(`/api/productos/${id}`, {
+        method: "DELETE",
+        auth: true,
+      });
+      mostrarNotificacion("Producto eliminado");
+      obtenerInventario();
+    } catch {
+      mostrarNotificacion("Error al eliminar el producto", "error");
+    }
   };
 
   const cambiarEstadoPedido = async (id: number, nuevoEstado: string) => {
-    await supabase.from("pedidos").update({ estado: nuevoEstado }).eq("id", id);
-    mostrarNotificacion(`Pedido cambiado a ${nuevoEstado}`);
-    obtenerPedidos();
+    try {
+      await apiRequest(`/api/pedidos/${id}`, {
+        method: "PUT",
+        body: JSON.stringify({ estado: nuevoEstado }),
+        auth: true,
+      });
+      mostrarNotificacion(`Pedido cambiado a ${nuevoEstado}`);
+      obtenerPedidos();
+    } catch {
+      mostrarNotificacion("Error al actualizar el pedido", "error");
+    }
   };
+
   const eliminarPedido = async (id: number) => {
     if (!confirm("¿Seguro que deseas eliminar este pedido del historial?")) return;
-    const { error } = await supabase.from("pedidos").delete().eq("id", id);
-    if (!error) {
+    try {
+      await apiRequest(`/api/pedidos/${id}`, {
+        method: "DELETE",
+        auth: true,
+      });
       mostrarNotificacion("Pedido eliminado del historial");
       obtenerPedidos();
-    } else {
+    } catch {
       mostrarNotificacion("Error al eliminar el pedido", "error");
     }
   };
@@ -184,10 +225,8 @@ export const AdminPage = () => {
     if (!file) return;
     setCargandoPersonalizacion(true);
     try {
-      const filePath = `tienda/${Date.now()}_logo.${file.name.split('.').pop()}`;
-      await supabase.storage.from('productos').upload(filePath, file);
-      const { data } = supabase.storage.from('productos').getPublicUrl(filePath);
-      actualizarConfig({ logoUrl: data.publicUrl });
+      const publicUrl = await subirArchivoAlServidor(file);
+      actualizarConfig({ logoUrl: publicUrl });
       mostrarNotificacion("Logo actualizado correctamente");
     } catch {
       mostrarNotificacion("Error al subir el logo", "error");
@@ -208,10 +247,8 @@ export const AdminPage = () => {
     if (!file) return;
     setCargandoPersonalizacion(true);
     try {
-      const filePath = `tienda/${Date.now()}_banner.${file.name.split('.').pop()}`;
-      await supabase.storage.from('productos').upload(filePath, file);
-      const { data } = supabase.storage.from('productos').getPublicUrl(filePath);
-      actualizarConfig({ bannersPromocionales: [...config.bannersPromocionales, data.publicUrl] });
+      const publicUrl = await subirArchivoAlServidor(file);
+      actualizarConfig({ bannersPromocionales: [...config.bannersPromocionales, publicUrl] });
       mostrarNotificacion("Banner subido correctamente");
     } catch {
       mostrarNotificacion("Error al subir el banner", "error");
@@ -250,8 +287,6 @@ export const AdminPage = () => {
 
   return (
     <div className="min-h-screen flex flex-col md:flex-row relative" style={{ backgroundColor: config.colorFondoPagina_adm || "#f9fafb" }}>
-      
-      
 
       {/* SIDEBAR ADMINISTRATIVO */}
       <aside className="w-full md:w-64 bg-gray-950 text-white flex-shrink-0 p-6 flex flex-col justify-between shadow-xl">
@@ -267,9 +302,9 @@ export const AdminPage = () => {
               { id: 'pedidos', icono: ClipboardList, texto: `Pedidos (${pedidos.length})` },
               { id: 'personalizacion', icono: Palette, texto: 'Personalización' }
             ].map(tab => (
-              <button 
-                key={tab.id} 
-                onClick={() => setTabActiva(tab.id as any)} 
+              <button
+                key={tab.id}
+                onClick={() => setTabActiva(tab.id as any)}
                 className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl text-xs font-bold uppercase transition ${tabActiva === tab.id ? 'bg-rose-500 text-white shadow-lg' : 'text-gray-400 hover:bg-gray-900 hover:text-white'}`}
               >
                 <tab.icono size={18} /> <span>{tab.texto}</span>
@@ -278,7 +313,7 @@ export const AdminPage = () => {
           </nav>
         </div>
         <div className="pt-6 border-t border-gray-900 mt-10">
-          <button onClick={async () => { await supabase.auth.signOut(); window.location.href = "/"; }} className="w-full flex items-center gap-3 px-4 py-3 text-xs font-bold text-red-400 hover:bg-red-950/40 rounded-xl transition uppercase">
+          <button onClick={() => { clearAdminToken(); window.location.href = "/"; }} className="w-full flex items-center gap-3 px-4 py-3 text-xs font-bold text-red-400 hover:bg-red-950/40 rounded-xl transition uppercase">
             <LogOut size={18} /> <span>Cerrar Sesión</span>
           </button>
         </div>
@@ -286,7 +321,7 @@ export const AdminPage = () => {
 
       {/* CONTENIDO PRINCIPAL */}
       <main className="flex-1 p-6 md:p-10 max-w-7xl mx-auto w-full overflow-y-auto">
-        
+
         {/* PESTAÑA: RESUMEN (DASHBOARD) */}
         {tabActiva === 'dashboard' && (
           <div className="space-y-8">
@@ -413,9 +448,9 @@ export const AdminPage = () => {
                       <tr key={prod.id} className="hover:bg-rose-50/20 transition">
                         <td className="p-4 flex items-center gap-3">
                           {/* CLICK EN LA FOTO ABRE EL BANNER MODAL PREVIA */}
-                          <img 
-                            src={prod.imagen} 
-                            alt={prod.nombre} 
+                          <img
+                            src={resolveImageUrl(prod.imagen)}
+                            alt={prod.nombre}
                             onError={(e) => { (e.target as HTMLImageElement).src = "https://images.unsplash.com/photo-1522337360788-8b13dee7a37e?q=80&w=300"; }}
                             className="w-12 h-12 rounded-xl object-cover border border-gray-100 cursor-pointer hover:scale-105 transition shadow-sm"
                             onClick={() => setProductoModal(prod)}
@@ -468,7 +503,7 @@ export const AdminPage = () => {
                     <tr>
                       <th className="px-4 py-3 rounded-tl-lg">Referencia</th>
                       <th className="px-4 py-3">Cliente</th>
-                      <th className="px-4 py-3">Total</th>  
+                      <th className="px-4 py-3">Total</th>
                       <th className="px-4 py-3">precio al mayor</th>
                       <th className="px-4 py-3">Estado</th>
                       <th className="px-4 py-3">Fecha</th>
@@ -481,19 +516,18 @@ export const AdminPage = () => {
                         <td className="px-4 py-4 font-bold text-gray-950">{ped.num_ref}</td>
                         <td className="px-4 py-4">
                           <div className="font-bold text-gray-900">{ped.cliente_nombre || "Anónimo"}</div>
-                          <div className="text-[10px] text-gray-400 mt-0.5 truncate max-w-[150px]">{ped.cliente_direccion}</div>
+                          <div className="text-[10px] text-gray-400 mt-0.5 truncate max-w-[150px]">{ped.direccion_envio || ped.cliente_direccion}</div>
                         </td>
                         <td className="px-4 py-4 font-black text-gray-900">${ped.precio_total?.toLocaleString('es-CO')}</td>
                         <td className="px-4 py-4">
-                          <select 
-                            value={ped.estado || 'Pendiente'} 
+                          <select
+                            value={ped.estado || 'Pendiente'}
                             onChange={(e) => cambiarEstadoPedido(ped.id, e.target.value)}
-                            className={`font-bold p-1.5 px-2.5 rounded-lg border text-[9px] uppercase tracking-wider outline-none cursor-pointer transition-colors ${
-                              ped.estado === 'Completado' || ped.estado === 'Confirmado' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
-                              ped.estado === 'Enviado' ? 'bg-blue-50 text-blue-700 border-blue-200' :
-                              ped.estado === 'Cancelado' ? 'bg-red-50 text-red-700 border-red-200' :
-                              'bg-amber-50 text-amber-700 border-amber-200'
-                            }`}
+                            className={`font-bold p-1.5 px-2.5 rounded-lg border text-[9px] uppercase tracking-wider outline-none cursor-pointer transition-colors ${ped.estado === 'Completado' || ped.estado === 'Confirmado' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' :
+                                ped.estado === 'Enviado' ? 'bg-blue-50 text-blue-700 border-blue-200' :
+                                  ped.estado === 'Cancelado' ? 'bg-red-50 text-red-700 border-red-200' :
+                                    'bg-amber-50 text-amber-700 border-amber-200'
+                              }`}
                           >
                             <option value="Pendiente">Pendiente</option>
                             <option value="Confirmado">Confirmado</option>
@@ -534,10 +568,10 @@ export const AdminPage = () => {
             {/* SECCIÓN 1: IDENTIDAD Y TEXTOS */}
             <div className="bg-white p-6 md:p-8 rounded-3xl border border-gray-100 shadow-sm space-y-6">
               <h3 className="text-sm font-bold uppercase text-gray-900 border-b pb-2">Identidad Visual</h3>
-              
+
               <div className="flex items-center gap-6 mb-6">
                 <div className="w-20 h-20 rounded-full border-4 border-gray-50 shadow-sm overflow-hidden bg-gray-100 flex items-center justify-center">
-                  {config.logoUrl ? <img src={config.logoUrl} className="w-full h-full object-cover" /> : <ImageIcon className="text-gray-400" />}
+                  {config.logoUrl ? <img src={resolveImageUrl(config.logoUrl)} className="w-full h-full object-cover" /> : <ImageIcon className="text-gray-400" />}
                 </div>
                 <label className="cursor-pointer bg-gray-950 text-white px-4 py-2.5 rounded-xl text-xs font-bold uppercase flex items-center gap-2 hover:bg-rose-600 transition">
                   <UploadCloud size={16} /> {cargandoPersonalizacion ? "Subiendo..." : "Subir Archivo de Logo"}
@@ -594,7 +628,7 @@ export const AdminPage = () => {
             {/* SECCIÓN 3: BANNERS PROMOCIONALES */}
             <div className="bg-white p-6 md:p-8 rounded-3xl border border-gray-100 shadow-sm space-y-6">
               <h3 className="text-sm font-bold uppercase text-gray-900 border-b pb-2">Banners Promocionales (Portal de Inicio)</h3>
-              
+
               <div className="flex flex-col sm:flex-row items-center gap-4 bg-gray-50 p-4 rounded-xl border border-gray-100">
                 <label className="cursor-pointer bg-white border border-gray-200 text-gray-700 w-full sm:w-auto px-4 py-2.5 rounded-xl text-xs font-bold uppercase flex items-center justify-center gap-2 hover:bg-gray-100 transition">
                   <UploadCloud size={16} /> Subir Imagen
@@ -615,7 +649,7 @@ export const AdminPage = () => {
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {config.bannersPromocionales.map((url, idx) => (
                   <div key={idx} className="relative rounded-2xl overflow-hidden border border-gray-200 aspect-video group bg-gray-100">
-                    <img src={url} alt={`Banner ${idx}`} className="w-full h-full object-cover" />
+                    <img src={resolveImageUrl(url)} alt={`Banner ${idx}`} className="w-full h-full object-cover" />
                     <button onClick={() => eliminarBanner(idx)} className="absolute top-2 right-2 p-2 bg-red-600 text-white rounded-full opacity-0 group-hover:opacity-100 transition shadow-lg">
                       <Trash2 size={16} />
                     </button>
@@ -639,11 +673,11 @@ export const AdminPage = () => {
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 p-6">
               <div className="aspect-square bg-gray-50 rounded-2xl overflow-hidden">
-                <img 
-                  src={productoModal.imagen} 
-                  alt={productoModal.nombre} 
+                <img
+                  src={resolveImageUrl(productoModal.imagen)}
+                  alt={productoModal.nombre}
                   onError={(e) => { (e.target as HTMLImageElement).src = "https://images.unsplash.com/photo-1522337360788-8b13dee7a37e?q=80&w=300"; }}
-                  className="w-full h-full object-cover" 
+                  className="w-full h-full object-cover"
                 />
               </div>
 
@@ -653,7 +687,7 @@ export const AdminPage = () => {
                   <h2 className="text-2xl font-black text-gray-900 uppercase tracking-tight mt-1">{productoModal.nombre}</h2>
                   <p className="text-xl font-black text-gray-900 mt-2">${productoModal.precio?.toLocaleString('es-CO')}</p>
                   <p className="text-xs text-gray-500 mt-3 leading-relaxed">{productoModal.descripcion || 'Sin descripción disponible.'}</p>
-                  
+
                   {productoModal.tonos && productoModal.tonos.length > 0 && (
                     <div className="mt-4 space-y-1.5">
                       <span className="text-[10px] font-bold uppercase text-gray-400">Tonos disponibles:</span>
@@ -668,7 +702,7 @@ export const AdminPage = () => {
                   )}
                 </div>
 
-                <button 
+                <button
                   onClick={() => { cargarParaEdicion(productoModal); setProductoModal(null); }}
                   className="w-full bg-blue-600 text-white py-3 rounded-xl text-xs font-bold uppercase tracking-widest hover:bg-blue-700 transition flex items-center justify-center gap-2"
                 >
@@ -679,47 +713,47 @@ export const AdminPage = () => {
             </div>
           </div>
         </div>
-      ) } 
-{/* MODAL DETALLE DE PEDIDO */}
+      )}
+      {/* MODAL DETALLE DE PEDIDO */}
       {pedidoSeleccionado && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/60 backdrop-blur-xs">
-              <div className="bg-white rounded-3xl w-full max-w-lg p-6 relative shadow-2xl">
-                <button onClick={() => setPedidoSeleccionado(null)} className="absolute top-4 right-4 p-2 bg-gray-100 rounded-full hover:bg-red-50 hover:text-red-500 transition">
-                  <X size={18} />
-                </button>
-                <div className="flex items-center gap-2 mb-4 border-b border-gray-100 pb-3">
-                  <ShoppingCart size={20} className="text-rose-500" />
-                  <h3 className="font-black text-gray-900 uppercase tracking-tight text-sm">Resumen de {pedidoSeleccionado.num_ref}</h3>
-                </div>
-                <div className="bg-gray-50 p-4 rounded-2xl mb-4 text-xs space-y-1">
-                  <p><span className="font-bold text-gray-400 uppercase text-[9px]">Cliente:</span> {pedidoSeleccionado.cliente_nombre}</p>
-                  <p><span className="font-bold text-gray-400 uppercase text-[9px]">Teléfono:</span> {pedidoSeleccionado.cliente_telefono || "No registrado"}</p>
-                  <p><span className="font-bold text-gray-400 uppercase text-[9px]">Dirección:</span> {pedidoSeleccionado.direccion_envio}</p>
-                </div>
-                <div className="space-y-3 max-h-[30vh] overflow-y-auto pr-1">
-                  {pedidoSeleccionado.pedido_detallado?.map((item: any, idx: number) => (
-                    <div key={idx} className="flex justify-between items-center text-xs border-b border-gray-100 pb-2">
-                      <div className="flex items-center gap-3">
-                        <img src={item.imagen} alt="" className="w-8 h-10 object-cover rounded-md border border-gray-100" />
-                        <div>
-                          <p className="font-bold text-gray-900 uppercase text-[11px] truncate w-44">{item.nombre}</p>
-                          <p className="text-[9px] text-gray-400 uppercase font-semibold">Tono: {item.tonoSeleccionado}</p>
-                        </div>
-                      </div>
-                      <div className="text-right">
-                        <p className="font-bold text-gray-900">{item.cantidad}x</p>
-                        <p className="text-[10px] text-gray-400">${(item.precio * item.cantidad).toLocaleString('es-CO')}</p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-                <div className="border-t border-gray-100 pt-4 mt-4 flex justify-between items-center">
-                  <span className="font-bold text-gray-500 text-xs">Total del Pedido</span>
-                  <span className="font-black text-gray-950 text-base">${pedidoSeleccionado.precio_total.toLocaleString('es-CO')}</span>
-                </div>
-              </div>
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/60 backdrop-blur-xs">
+          <div className="bg-white rounded-3xl w-full max-w-lg p-6 relative shadow-2xl">
+            <button onClick={() => setPedidoSeleccionado(null)} className="absolute top-4 right-4 p-2 bg-gray-100 rounded-full hover:bg-red-50 hover:text-red-500 transition">
+              <X size={18} />
+            </button>
+            <div className="flex items-center gap-2 mb-4 border-b border-gray-100 pb-3">
+              <ShoppingCart size={20} className="text-rose-500" />
+              <h3 className="font-black text-gray-900 uppercase tracking-tight text-sm">Resumen de {pedidoSeleccionado.num_ref}</h3>
             </div>
-          )}
+            <div className="bg-gray-50 p-4 rounded-2xl mb-4 text-xs space-y-1">
+              <p><span className="font-bold text-gray-400 uppercase text-[9px]">Cliente:</span> {pedidoSeleccionado.cliente_nombre}</p>
+              <p><span className="font-bold text-gray-400 uppercase text-[9px]">Teléfono:</span> {pedidoSeleccionado.cliente_telefono || "No registrado"}</p>
+              <p><span className="font-bold text-gray-400 uppercase text-[9px]">Dirección:</span> {pedidoSeleccionado.direccion_envio || pedidoSeleccionado.cliente_direccion}</p>
+            </div>
+            <div className="space-y-3 max-h-[30vh] overflow-y-auto pr-1">
+              {pedidoSeleccionado.pedido_detallado?.map((item: any, idx: number) => (
+                <div key={idx} className="flex justify-between items-center text-xs border-b border-gray-100 pb-2">
+                  <div className="flex items-center gap-3">
+                    <img src={resolveImageUrl(item.imagen)} alt="" className="w-8 h-10 object-cover rounded-md border border-gray-100" />
+                    <div>
+                      <p className="font-bold text-gray-900 uppercase text-[11px] truncate w-44">{item.nombre}</p>
+                      <p className="text-[9px] text-gray-400 uppercase font-semibold">Tono: {item.tonoSeleccionado}</p>
+                    </div>
+                  </div>
+                  <div className="text-right">
+                    <p className="font-bold text-gray-900">{item.cantidad}x</p>
+                    <p className="text-[10px] text-gray-400">${(item.precio * item.cantidad).toLocaleString('es-CO')}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+            <div className="border-t border-gray-100 pt-4 mt-4 flex justify-between items-center">
+              <span className="font-bold text-gray-500 text-xs">Total del Pedido</span>
+              <span className="font-black text-gray-950 text-base">${pedidoSeleccionado.precio_total.toLocaleString('es-CO')}</span>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

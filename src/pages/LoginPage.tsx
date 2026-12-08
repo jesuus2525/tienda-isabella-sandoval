@@ -1,7 +1,6 @@
 import { useState } from "react";
-import { supabase } from "../supabase/client";
+import { apiRequest, setAdminToken } from "../supabase/client";
 import { Eye, EyeOff, Lock } from "lucide-react";
-
 
 export const LoginPage = () => {
   const [email, setEmail] = useState("");
@@ -15,21 +14,25 @@ export const LoginPage = () => {
     setCargando(true);
     setError("");
 
-    // Supabase Auth maneja la encriptación y seguridad por nosotros
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email,
-      password,
-    });
+    try {
+      const data = await apiRequest<{ token: string }>("/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify({
+          username: email.trim(),
+          password,
+        }),
+      });
 
-    if (error) {
+      if (data?.token) {
+        setAdminToken(data.token);
+        window.location.href = "/admin";
+      } else {
+        setError("Usuario o contraseña incorrecta.");
+        setCargando(false);
+      }
+    } catch {
       setError("Usuario o contraseña incorrecta.");
       setCargando(false);
-      return;
-    }
-
-    // Si el login es exitoso, recargamos la página para que el enrutador lea la sesión
-    if (data.session) {
-      window.location.href = "/admin"; 
     }
   };
 
@@ -49,20 +52,23 @@ export const LoginPage = () => {
 
         <form onSubmit={iniciarSesion} className="space-y-5">
           <div className="space-y-1">
-            <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400">Correo Electrónico</label>
-            <input 
-              type="email" required value={email} onChange={(e) => setEmail(e.target.value)}
+            <label className="text-[10px] font-bold uppercase tracking-wider text-gray-400">usuario o Correo</label>
+            <input
+              type="text"
+              required
+              value={email} 
+              onChange={(e) => setEmail(e.target.value)}
               className="w-full border border-gray-200 rounded-xl p-3.5 text-sm focus:outline-none focus:border-rose-400 transition"
               placeholder="admin@isabellasandoval.com"
             />
           </div>
-          
+
           <div>
             <label className="text-xs font-bold text-gray-600 uppercase">Contraseña</label>
             <div className="relative mt-1">
               <Lock className="absolute left-3 top-3 text-gray-400" size={18} />
-              <input 
-                type={mostrarPassword ? "text" : "password"} 
+              <input
+                type={mostrarPassword ? "text" : "password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="w-full pl-10 pr-12 py-2.5 rounded-xl border border-gray-200 text-sm focus:outline-none focus:border-rose-500"
@@ -78,8 +84,9 @@ export const LoginPage = () => {
             </div>
           </div>
 
-          <button 
-            type="submit" disabled={cargando}
+          <button
+            type="submit"
+            disabled={cargando}
             className="w-full bg-gray-950 text-white py-4 rounded-xl text-xs font-bold uppercase tracking-widest hover:bg-rose-600 transition disabled:bg-gray-300 mt-4"
           >
             {cargando ? "Verificando..." : "Ingresar al Sistema"}
