@@ -8,13 +8,13 @@ export interface ConfigTienda {
   colorTextoNombre: string;
   colorFondoPagina_adm: string;
   colorFondoTarjeta: string;
-  colorFondoCatalogo: string; // NUEVO: Fondo específico del catálogo
+  colorFondoCatalogo: string;
   tipoRubro: "cosmeticos" | "ropa" | "comida" | "general";
   logoUrl: string;
   textoAnuncio: string;
-  bannersPromocionales: string[]; // Supabase (JSONB) guarda arreglos nativamente sin problema
+  bannersPromocionales: string[];
 }
-// 👇 mensaje x se puede borrar
+
 const configDefecto: ConfigTienda = {
   nombreTienda: "ISABELLA SANDOVAL",
   eslogan: "makeup",
@@ -31,17 +31,17 @@ const configDefecto: ConfigTienda = {
     "https://images.unsplash.com/photo-1596462502278-27bfdc403348?q=80&w=1200&auto=format&fit=crop",
   ],
 };
-//// mantenemos esta version pero debemos act
+
 interface ThemeContextType {
   config: ConfigTienda;
-  actualizarConfig: (nuevaConfig: Partial<ConfigTienda>) => void;
+  actualizarConfig: (nuevaConfig: Partial<ConfigTienda>) => Promise<void>;
 }
 
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 const normalizarConfig = (dato: any): ConfigTienda => {
-  const banners = Array.isArray(dato?.bannersPromocionales) && dato.bannersPromocionales.length > 0
-    ? dato.bannersPromocionales.map((b: string) => resolveImageUrl(b))
+  const banners = Array.isArray(dato?.bannersPromocionales)
+    ? dato.bannersPromocionales.filter(Boolean).map((b: string) => resolveImageUrl(b))
     : configDefecto.bannersPromocionales;
 
   return {
@@ -55,7 +55,6 @@ const normalizarConfig = (dato: any): ConfigTienda => {
 export const ThemeProvider = ({ children }: { children: ReactNode }) => {
   const [config, setConfig] = useState<ConfigTienda>(configDefecto);
 
-  // 1. Cargar desde la API del VPS al iniciar
   useEffect(() => {
     const cargarConfiguracion = async () => {
       try {
@@ -66,13 +65,7 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
 
         if (itemTema && itemTema.dato) {
           setConfig(normalizarConfig(itemTema.dato));
-          return;
         }
-
-        await apiRequest("/api/configuracion/tema_general", {
-          method: "PUT",
-          body: JSON.stringify({ dato: configDefecto }),
-        });
       } catch {
         setConfig(configDefecto);
       }
@@ -80,20 +73,19 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
     cargarConfiguracion();
   }, []);
 
-  // 2. Guardar los cambios (Actualiza estado y hace Upsert en BD vía API)
   const actualizarConfig = async (nuevaConfig: Partial<ConfigTienda>) => {
     const actualizada = { ...config, ...nuevaConfig };
-
-    // Cambia en la UI instantáneamente
     setConfig(actualizada);
 
     try {
       await apiRequest("/api/configuracion/tema_general", {
         method: "PUT",
         body: JSON.stringify({ dato: actualizada }),
+        auth: true,
       });
     } catch (err) {
       console.error("Error guardando configuración:", err);
+      throw err;
     }
   };
 

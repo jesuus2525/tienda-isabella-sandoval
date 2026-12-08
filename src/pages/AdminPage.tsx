@@ -3,13 +3,14 @@ import { apiRequest, clearAdminToken, resolveImageUrl } from "../supabase/client
 import { useTheme } from "../context/ThemeContext";
 import {
   Package, PlusCircle, UploadCloud, Search, Edit, Trash2, X,
-  ClipboardList, LayoutDashboard, Palette, LogOut, Eye, ArrowUpDown, Image as ImageIcon, Link as LinkIcon, ShoppingCart
+  ClipboardList, LayoutDashboard, Palette, LogOut, Eye, ArrowUpDown,
+  Image as ImageIcon, Link as LinkIcon, ShoppingCart,
+  Store, CheckCircle, XCircle, KeyRound
 } from "lucide-react";
 import { useNotification } from "../context/NotificationContext";
 export const AdminPage = () => {
   const { config, actualizarConfig } = useTheme();
-  const [tabActiva, setTabActiva] = useState<'dashboard' | 'inventario' | 'pedidos' | 'personalizacion'>('dashboard');
-
+  const [tabActiva, setTabActiva] = useState<'dashboard' | 'inventario' | 'pedidos' | 'personalizacion' | 'mayoristas'>('dashboard');
   const { notify } = useNotification();
   const mostrarNotificacion = (mensaje: string, tipo: 'exito' | 'error' = 'exito') => {
     notify({
@@ -235,43 +236,68 @@ export const AdminPage = () => {
     }
   };
 
-  const agregarBannerUrl = () => {
-    if (!nuevoBannerUrl) return;
-    actualizarConfig({ bannersPromocionales: [...config.bannersPromocionales, nuevoBannerUrl] });
+const agregarBannerUrl = async () => {
+  if (!nuevoBannerUrl.trim()) return;
+  try {
+    await actualizarConfig({ bannersPromocionales: [...config.bannersPromocionales, nuevoBannerUrl.trim()] });
     setNuevoBannerUrl("");
-    mostrarNotificacion("Banner añadido");
-  };
+    mostrarNotificacion("Banner añadido y guardado");
+  } catch {
+    mostrarNotificacion("Error al guardar el banner", "error");
+  }
+};
 
-  const manejarSubidaBannerArchivo = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setCargandoPersonalizacion(true);
+const manejarSubidaBannerArchivo = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  setCargandoPersonalizacion(true);
+  try {
+    const publicUrl = await subirArchivoAlServidor(file);
+    await actualizarConfig({ bannersPromocionales: [...config.bannersPromocionales, publicUrl] });
+    mostrarNotificacion("Banner subido y guardado");
+  } catch {
+    mostrarNotificacion("Error al subir el banner", "error");
+  } finally {
+    setCargandoPersonalizacion(false);
+    e.target.value = "";
+  }
+};
+
+const eliminarBanner = async (index: number) => {
+  const bannerUrl = config.bannersPromocionales[index];
+  const nuevosBanners = config.bannersPromocionales.filter((_, i) => i !== index);
+  try {
+    if (bannerUrl && bannerUrl.includes("/uploads/productos/")) {
+      await apiRequest("/api/upload", {
+        method: "DELETE",
+        body: JSON.stringify({ url: bannerUrl }),
+        auth: true,
+      });
+    }
+    await actualizarConfig({ bannersPromocionales: nuevosBanners });
+    mostrarNotificacion("Banner y archivo eliminados");
+  } catch {
+    mostrarNotificacion("Error al eliminar el banner", "error");
+  }
+};
+const guardarPersonalizacion = async () => {
     try {
-      const publicUrl = await subirArchivoAlServidor(file);
-      actualizarConfig({ bannersPromocionales: [...config.bannersPromocionales, publicUrl] });
-      mostrarNotificacion("Banner subido correctamente");
+      await actualizarConfig({
+        nombreTienda: nombreTiendaInput,
+        eslogan: esloganInput,
+        colorPrimario: colorPrimarioInput,
+        colorTextoNombre: colorTextoNombreInput,
+        colorFondoPagina_adm: colorFondoPagina_admInput,
+        colorFondoCatalogo: colorFondoCatalogoInput,
+        colorFondoTarjeta: colorFondoTarjetaInput,
+        textoAnuncio: textoAnuncioInput,
+      });
+      mostrarNotificacion("¡Diseño de tienda guardado!");
     } catch {
-      mostrarNotificacion("Error al subir el banner", "error");
-    } finally {
-      setCargandoPersonalizacion(false);
+      mostrarNotificacion("Error al guardar el diseño de la tienda", "error");
     }
   };
-
-  const eliminarBanner = (index: number) => {
-    const nuevosBanners = config.bannersPromocionales.filter((_, i) => i !== index);
-    actualizarConfig({ bannersPromocionales: nuevosBanners });
-  };
-
-  const guardarPersonalizacion = () => {
-    actualizarConfig({
-      nombreTienda: nombreTiendaInput, eslogan: esloganInput,
-      colorPrimario: colorPrimarioInput, colorTextoNombre: colorTextoNombreInput,
-      colorFondoPagina_adm: colorFondoPagina_admInput, colorFondoCatalogo: colorFondoCatalogoInput,
-      colorFondoTarjeta: colorFondoTarjetaInput,
-      textoAnuncio: textoAnuncioInput
-    });
-    mostrarNotificacion("¡Diseño de tienda guardado!");
-  };
+  
 
   // Filtrado y Ordenamiento
   const productosFiltrados = productos
@@ -300,6 +326,7 @@ export const AdminPage = () => {
               { id: 'dashboard', icono: LayoutDashboard, texto: 'Resumen' },
               { id: 'inventario', icono: Package, texto: 'Inventario' },
               { id: 'pedidos', icono: ClipboardList, texto: `Pedidos (${pedidos.length})` },
+              { id: 'mayoristas', icono: Store, texto: 'Mayoristas' },
               { id: 'personalizacion', icono: Palette, texto: 'Personalización' }
             ].map(tab => (
               <button
@@ -659,8 +686,11 @@ export const AdminPage = () => {
             </div>
 
           </div>
+          
         )}
-
+        {tabActiva === 'mayoristas' && (
+  <SeccionMayoristasAdmin mostrarNotificacion={mostrarNotificacion} />
+)}
       </main>
 
       {/* MODAL DETALLE / BANNER DE PRODUCTO AL HACER CLIC EN LA IMAGEN DE INVENTARIO */}
@@ -757,3 +787,232 @@ export const AdminPage = () => {
     </div>
   );
 };
+function SeccionMayoristasAdmin({
+  mostrarNotificacion,
+}: {
+  mostrarNotificacion: (mensaje: string, tipo?: 'exito' | 'error') => void;
+}) {
+  const [mayoristas, setMayoristas] = useState<any[]>([]);
+  const [cargando, setCargando] = useState(true);
+  const [editando, setEditando] = useState<any | null>(null);
+  const [passwordModal, setPasswordModal] = useState<{ id: number; nombre: string } | null>(null);
+  const [nuevaPass, setNuevaPass] = useState("");
+
+  const cargarMayoristas = async () => {
+    setCargando(true);
+    try {
+      const data = await apiRequest<any[]>("/api/admin/mayoristas", { auth: true });
+      if (Array.isArray(data)) setMayoristas(data);
+    } catch {
+      mostrarNotificacion("Error al cargar lista de mayoristas", "error");
+    } finally {
+      setCargando(false);
+    }
+  };
+
+  useEffect(() => {
+    cargarMayoristas();
+  }, []);
+
+  const toggleActivo = async (m: any) => {
+    try {
+      await apiRequest(`/api/admin/mayoristas/${m.id}`, {
+        method: "PUT",
+        body: JSON.stringify({ activo: !m.activo }),
+        auth: true,
+      });
+      mostrarNotificacion(!m.activo ? "Ingreso mayorista aprobado" : "Ingreso mayorista desactivado");
+      cargarMayoristas();
+    } catch {
+      mostrarNotificacion("Error al cambiar estado del mayorista", "error");
+    }
+  };
+
+  const guardarEdicionMayorista = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editando) return;
+    try {
+      await apiRequest(`/api/admin/mayoristas/${editando.id}`, {
+        method: "PUT",
+        body: JSON.stringify(editando),
+        auth: true,
+      });
+      mostrarNotificacion("Datos del mayorista actualizados");
+      setEditando(null);
+      cargarMayoristas();
+    } catch (err: any) {
+      mostrarNotificacion(err?.message || "Error al actualizar datos", "error");
+    }
+  };
+
+  const cambiarPasswordMayorista = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!passwordModal || nuevaPass.length < 8) {
+      return mostrarNotificacion("La contraseña debe tener mínimo 8 caracteres", "error");
+    }
+    try {
+      await apiRequest(`/api/admin/mayoristas/${passwordModal.id}/password`, {
+        method: "PUT",
+        body: JSON.stringify({ password: nuevaPass }),
+        auth: true,
+      });
+      mostrarNotificacion("Contraseña actualizada correctamente");
+      setPasswordModal(null);
+      setNuevaPass("");
+    } catch {
+      mostrarNotificacion("Error al cambiar contraseña", "error");
+    }
+  };
+
+  const eliminarMayorista = async (id: number) => {
+    if (!confirm("¿Eliminar permanentemente esta cuenta de mayorista?")) return;
+    try {
+      await apiRequest(`/api/admin/mayoristas/${id}`, { method: "DELETE", auth: true });
+      mostrarNotificacion("Mayorista eliminado");
+      cargarMayoristas();
+    } catch {
+      mostrarNotificacion("Error al eliminar mayorista", "error");
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex items-center justify-between">
+        <h2 className="text-2xl font-black text-gray-900 uppercase">Gestión de Mayoristas</h2>
+        <span className="text-xs font-bold uppercase text-gray-500">
+          Total registrados: {mayoristas.length}
+        </span>
+      </div>
+
+      <div className="bg-white rounded-3xl border border-gray-100 shadow-sm overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-gray-50 border-b border-gray-100 text-[10px] uppercase font-bold text-gray-400">
+                <th className="p-4">Nombre</th>
+                <th className="p-4">Contacto</th>
+                <th className="p-4">Ciudad </th>
+                <th className="p-4">Estado</th>
+                <th className="p-4 text-right">Acciones</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {mayoristas.map((m) => (
+                <tr key={m.id} className="hover:bg-gray-50/60">
+                  <td className="p-4">
+                    <p className="font-bold text-gray-900">{m.nombre} {m.apellido}</p>
+                    {m.notas_admin && <p className="text-[10px] text-gray-400">{m.notas_admin}</p>}
+                  </td>
+                  <td className="p-4">
+                    <p className="font-semibold text-gray-800">{m.correo}</p>
+                    <p className="text-[11px] text-gray-500">{m.telefono}</p>
+                  </td>
+                  <td className="p-4 text-gray-600">
+                    <p>{m.ciudad || "-"}</p>
+                    
+                  </td>
+                  <td className="p-4">
+                    <button
+                      type="button"
+                      onClick={() => toggleActivo(m)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[10px] font-bold uppercase transition ${
+                        m.activo
+                          ? "bg-emerald-100 text-emerald-700 hover:bg-emerald-200"
+                          : "bg-amber-100 text-amber-800 hover:bg-amber-200"
+                      }`}
+                    >
+                      {m.activo ? <CheckCircle size={13} /> : <XCircle size={13} />}
+                      {m.activo ? "Aprobado (Activo)" : "Pendiente (Activar)"}
+                    </button>
+                  </td>
+                  <td className="p-4 text-right space-x-1">
+                    <button
+                      type="button"
+                      title="Modificar datos"
+                      onClick={() => setEditando({ ...m })}
+                      className="p-2 text-blue-600 hover:bg-blue-50 rounded-lg"
+                    >
+                      <Edit size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      title="Cambiar contraseña"
+                      onClick={() => { setPasswordModal({ id: m.id, nombre: `${m.nombre} ${m.apellido}` }); setNuevaPass(""); }}
+                      className="p-2 text-amber-600 hover:bg-amber-50 rounded-lg"
+                    >
+                      <KeyRound size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      title="Eliminar"
+                      onClick={() => eliminarMayorista(m.id)}
+                      className="p-2 text-red-600 hover:bg-red-50 rounded-lg"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {!cargando && mayoristas.length === 0 && (
+            <p className="text-center py-10 text-xs font-bold uppercase text-gray-400">
+              Aún no hay solicitudes de mayoristas registradas
+            </p>
+          )}
+        </div>
+      </div>
+
+      {/* Modal Editar Datos Mayorista */}
+      {editando && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/60">
+          <form onSubmit={guardarEdicionMayorista} className="bg-white rounded-3xl w-full max-w-md p-6 space-y-4">
+            <div className="flex justify-between items-center">
+              <h3 className="text-sm font-black uppercase text-gray-900">Editar Mayorista</h3>
+              <button type="button" onClick={() => setEditando(null)}><X size={18} /></button>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <input value={editando.nombre} onChange={(e) => setEditando({ ...editando, nombre: e.target.value })} placeholder="Nombre" className="px-3 py-2 border rounded-xl text-xs" required />
+              <input value={editando.apellido} onChange={(e) => setEditando({ ...editando, apellido: e.target.value })} placeholder="Apellido" className="px-3 py-2 border rounded-xl text-xs" required />
+            </div>
+            <input value={editando.telefono} onChange={(e) => setEditando({ ...editando, telefono: e.target.value })} placeholder="Teléfono" className="w-full px-3 py-2 border rounded-xl text-xs" required />
+            <input type="email" value={editando.correo} onChange={(e) => setEditando({ ...editando, correo: e.target.value })} placeholder="Correo" className="w-full px-3 py-2 border rounded-xl text-xs" required />
+            <div className="grid grid-cols-2 gap-3">
+              <input value={editando.ciudad || ""} onChange={(e) => setEditando({ ...editando, ciudad: e.target.value })} placeholder="Ciudad" className="px-3 py-2 border rounded-xl text-xs" />
+            
+            </div>
+            <textarea value={editando.notas_admin || ""} onChange={(e) => setEditando({ ...editando, notas_admin: e.target.value })} placeholder="Notas internas del administrador" rows={2} className="w-full px-3 py-2 border rounded-xl text-xs" />
+            <button type="submit" className="w-full bg-gray-900 text-white py-3 rounded-xl text-xs font-bold uppercase hover:bg-rose-600 transition">
+              Guardar Cambios
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* Modal Cambiar Contraseña */}
+      {passwordModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-900/60">
+          <form onSubmit={cambiarPasswordMayorista} className="bg-white rounded-3xl w-full max-w-sm p-6 space-y-4">
+            <div className="flex justify-between items-center">
+              <h3 className="text-sm font-black uppercase text-gray-900">Cambiar Contraseña</h3>
+              <button type="button" onClick={() => setPasswordModal(null)}><X size={18} /></button>
+            </div>
+            <p className="text-xs text-gray-500">Mayorista: <strong>{passwordModal.nombre}</strong></p>
+            <input
+              type="password"
+              required
+              minLength={8}
+              value={nuevaPass}
+              onChange={(e) => setNuevaPass(e.target.value)}
+              placeholder="Nueva contraseña (mín. 8 caracteres)"
+              className="w-full px-3 py-2.5 border rounded-xl text-xs"
+            />
+            <button type="submit" className="w-full bg-rose-600 text-white py-3 rounded-xl text-xs font-bold uppercase">
+              Actualizar Contraseña
+            </button>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

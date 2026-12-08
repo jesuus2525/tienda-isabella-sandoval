@@ -43,7 +43,7 @@ const typeStyles: Record<NotificationType, { bg: string; accent: string; icon: R
 export const NotificationProvider = ({ children }: { children: ReactNode }) => {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
 
-  const notify = ({ title, message, type = 'info', duration = 4000 }: { title?: string; message: string; type?: NotificationType; duration?: number }) => {
+  const notify = ({ title, message, type = 'info', duration = 2000 }: { title?: string; message: string; type?: NotificationType; duration?: number }) => {
     const id = Date.now() + Math.random();
     const item: NotificationItem = { id, title: title || (type === 'success' ? 'Éxito' : type === 'error' ? 'Error' : type === 'warning' ? 'Advertencia' : 'Información'), message, type, duration };
 

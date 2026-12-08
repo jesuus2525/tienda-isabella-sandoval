@@ -38,7 +38,13 @@ export const RootLayout = () => {
 
   {/* Repartimos la función inyectora al Outlet del enrutador */}
       <main className="flex-1 py-10">
-        <Outlet context={{ agregarAlCarrito }} />
+       <Outlet
+  context={{
+    carrito,
+    agregarAlCarrito,
+    abrirCarrito: () => setIsCarritoAbierto(true),
+  }}
+/>
       </main>
 
       <Footer />

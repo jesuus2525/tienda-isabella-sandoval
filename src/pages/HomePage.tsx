@@ -1,8 +1,6 @@
 import { useState, useEffect } from "react";
-
-import { useOutletContext, useSearchParams } from "react-router-dom";
-import { ArrowRight, ChevronLeft, ChevronRight, ShoppingBag, X } from "lucide-react";
-import { ShoppingCart } from "lucide-react";
+import { Link, useOutletContext, useSearchParams } from "react-router-dom";
+import { ArrowRight,Store, ShoppingCart , ChevronLeft, ChevronRight, ShoppingBag, X } from "lucide-react";
 import { apiRequest, resolveImageUrl } from "../supabase/client";
 import { useTheme } from "../context/ThemeContext";
 import { useNotification } from "../context/NotificationContext";
@@ -28,7 +26,7 @@ const esProductoNuevo = (producto: any) => {
 export const HomePage = () => {
   const { agregarAlCarrito } = useOutletContext<any>();
   const { notify } = useNotification();
-
+const tieneSesionMayorista = Boolean(localStorage.getItem("mayorista_token"));
   const { config } = useTheme();
   const bannersPromocionales = (config.bannersPromocionales && config.bannersPromocionales.length > 0 ? config.bannersPromocionales : [
     'https://images.unsplash.com/photo-1522337360788-8b13dee7a37e?q=80&w=1200&auto=format&fit=crop',
@@ -269,6 +267,12 @@ export const HomePage = () => {
                   >
                     Ver productos <ArrowRight size={15} />
                   </button>
+                  <Link
+  to={tieneSesionMayorista ? "/mayorista" : "/mayorista/login"}
+  className="inline-flex items-center gap-2 rounded-full bg-rose-600 px-5 py-3 text-xs font-black uppercase tracking-wider text-white transition hover:bg-rose-700 shadow-lg"
+>
+  <Store size={15} /> {tieneSesionMayorista ? "Ir al catálogo mayorista" : "Quiero ser mayorista"}
+</Link>
                 </div>
               </div>
 
@@ -387,7 +391,7 @@ export const HomePage = () => {
                     <button
                       onClick={() => agregarAlCarrito(prod, tonoActual)}
                       // Cambiamos justify-end por justify-center y text-xs por text-[10px]
-                      className="mt-5 w-full bg-gray-400 text-white py-3.5 rounded-xl text-[10px] font-bold uppercase tracking-widest flex items-center justify-center gap-2 hover:bg-rose-600 transition"
+                      className="mt-5 w-full bg-rose-500 text-white py-3.5 rounded-xl text-[10px] font-bold uppercase tracking-widest flex items-center justify-center gap-2 hover:bg-rose-600 transition"
                     >
                       {/* Redujimos el tamaño del icono de 20 a 16 */}
                       <span>  </span>
@@ -404,7 +408,7 @@ export const HomePage = () => {
                           tono: tonoActual
                         });
                       }}
-                      className="mt-2 w-full bg-rose-500 text-white py-3.5 rounded-xl text-[10px] font-bold uppercase tracking-widest flex items-center justify-center gap-2 hover:bg-rose-600 transition shadow-md shadow-rose-200"
+                      className="mt-2 w-full bg-fuchsia-500 text-white py-3.5 rounded-xl text-[10px] font-bold uppercase tracking-widest flex items-center justify-center gap-2 hover:bg-fuchsia-600 transition shadow-md shadow-rose-200"
                     >
                       <ShoppingBag size={16} />
                       <span>Comprar ahora</span>

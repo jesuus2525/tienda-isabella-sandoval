@@ -1,31 +1,53 @@
-import { useState, useEffect } from "react";
-import { Trash2, Send, Plus, Minus, ShoppingCart } from "lucide-react";
-import { apiRequest, resolveImageUrl } from "../../supabase/client"; // Asegúrate de que la ruta sea correcta
+import { useState, useEffect, useRef } from "react";
+import { Trash2, Send, Plus, Minus, ShoppingCart, AlertTriangle } from "lucide-react";
+import { apiRequest, resolveImageUrl } from "../../supabase/client";
 import { useNotification } from "../../context/NotificationContext";
+
+const MINIMO_MAYORISTA = 150000;
 
 interface CartDrawerProps {
   carrito: any[];
-  setCarrito: any; // Se requiere para poder agregar sugerencias desde el drawer
+  setCarrito: any;
   isCarritoAbierto: boolean;
   cerrarCarrito: () => void;
 }
-
-// 👇 mensaje x se puede borrar
 
 export const CartDrawer = ({ carrito, setCarrito, isCarritoAbierto, cerrarCarrito }: CartDrawerProps) => {
   const [recomendados, setRecomendados] = useState<any[]>([]);
   const [nombreCliente, setNombreCliente] = useState("");
   const [telefonoCliente, setTelefonoCliente] = useState("");
   const [direccionEnvio, setDireccionEnvio] = useState("");
+  const [errorDireccion, setErrorDireccion] = useState(false);
   const [cargando, setCargando] = useState(false);
 
+  const direccionInputRef = useRef<HTMLInputElement | null>(null);
   const { notify } = useNotification();
 
-  // 1. Calcular el total
-  const totalCarrito = carrito.reduce((acc, item) => acc + item.precio * item.cantidad, 0);
+  const totalCarrito = carrito.reduce((acc, item) => acc + Number(item.precio || 0) * Number(item.cantidad || 1), 0);
 
-  // 2. Obtener sugerencias de la BD cuando se abre el carrito
+  const esPedidoMayorista =
+    Boolean(localStorage.getItem("mayorista_token")) ||
+    carrito.some((item) => Boolean(item.esMayorista));
+
+  const faltaParaMinimo = Math.max(0, MINIMO_MAYORISTA - totalCarrito);
+  const incumpleMinimoMayorista = esPedidoMayorista && totalCarrito < MINIMO_MAYORISTA;
+
+  // Autocompletar nombre y teléfono del mayorista al abrir el carrito
   useEffect(() => {
+    if (!isCarritoAbierto) return;
+
+    try {
+      const rawUser = localStorage.getItem("mayorista_user");
+      if (rawUser) {
+        const mayorista = JSON.parse(rawUser);
+        const nombreCompleto = `${mayorista?.nombre || ""} ${mayorista?.apellido || ""}`.trim();
+        if (nombreCompleto && !nombreCliente) setNombreCliente(nombreCompleto);
+        if (mayorista?.telefono && !telefonoCliente) setTelefonoCliente(String(mayorista.telefono));
+      }
+    } catch {
+      // Ignorar error de parseo
+    }
+
     const obtenerRecomendados = async () => {
       try {
         const data = await apiRequest<any[]>("/api/productos");
@@ -36,14 +58,12 @@ export const CartDrawer = ({ carrito, setCarrito, isCarritoAbierto, cerrarCarrit
         console.error("Error cargando recomendados:", err);
       }
     };
-    if (isCarritoAbierto) obtenerRecomendados();
+    obtenerRecomendados();
   }, [isCarritoAbierto]);
 
-  // Filtrar sugerencias que no estén ya en el carrito
   const idsEnCarrito = carrito.map((item) => item.id);
   const sugerenciasFiltradas = recomendados.filter((prod) => !idsEnCarrito.includes(prod.id)).slice(0, 3);
 
-  // 3. Funciones del carrito
   const modificarCantidad = (idCarrito: string, cambio: number) => {
     setCarrito(
       carrito.map((item) => {
@@ -60,16 +80,36 @@ export const CartDrawer = ({ carrito, setCarrito, isCarritoAbierto, cerrarCarrit
     setCarrito(carrito.filter((item) => item.idCarrito !== idCarrito));
   };
 
-  // 4. Procesar el Pedido (Guardar en BD y abrir WhatsApp)
   const finalizarPedido = async () => {
     if (carrito.length === 0) {
       notify({ title: "Carrito vacío", message: "Agrega productos antes de continuar.", type: "info" });
       return;
     }
-    if (!nombreCliente.trim() || !telefonoCliente.trim() || !direccionEnvio.trim()) {
+
+    if (incumpleMinimoMayorista) {
+      notify({
+        title: "Monto mínimo mayorista",
+        message: `El pedido mínimo mayorista es de $${MINIMO_MAYORISTA.toLocaleString("es-CO")}. Te faltan $${faltaParaMinimo.toLocaleString("es-CO")}.`,
+        type: "warning",
+      });
+      return;
+    }
+
+    if (!direccionEnvio.trim()) {
+      setErrorDireccion(true);
+      direccionInputRef.current?.focus();
+      notify({
+        title: "Dirección requerida",
+        message: "Ingresa la dirección de envío para continuar.",
+        type: "warning",
+      });
+      return;
+    }
+
+    if (!nombreCliente.trim() || !telefonoCliente.trim()) {
       notify({
         title: "Falta información",
-        message: "Completa tu nombre, teléfono y dirección de envío.",
+        message: "Completa tu nombre y teléfono.",
         type: "warning",
       });
       return;
@@ -77,7 +117,7 @@ export const CartDrawer = ({ carrito, setCarrito, isCarritoAbierto, cerrarCarrit
 
     setCargando(true);
     try {
-      const numRef = `PED-${Date.now()}`;
+      const numRef = esPedidoMayorista ? `MAY-${Date.now()}` : `PED-${Date.now()}`;
       await apiRequest("/api/pedidos", {
         method: "POST",
         body: JSON.stringify({
@@ -87,6 +127,7 @@ export const CartDrawer = ({ carrito, setCarrito, isCarritoAbierto, cerrarCarrit
           cliente_nombre: nombreCliente.trim(),
           cliente_telefono: telefonoCliente.trim(),
           direccion_envio: direccionEnvio.trim(),
+          estado: esPedidoMayorista ? "Pedido Mayorista" : "En espera",
         }),
       });
 
@@ -100,7 +141,9 @@ export const CartDrawer = ({ carrito, setCarrito, isCarritoAbierto, cerrarCarrit
         .join("\n");
 
       const mensaje = [
-        `Hola, quiero confirmar mi pedido *${numRef}*`,
+        esPedidoMayorista
+          ? `Hola, quiero generar mi *Pedido Mayorista* *${numRef}*`
+          : `Hola, quiero confirmar mi pedido *${numRef}*`,
         `*Cliente:* ${nombreCliente.trim()}`,
         `*Teléfono:* ${telefonoCliente.trim()}`,
         `*Dirección:* ${direccionEnvio.trim()}`,
@@ -111,16 +154,15 @@ export const CartDrawer = ({ carrito, setCarrito, isCarritoAbierto, cerrarCarrit
         `*Total:* $${totalCarrito.toLocaleString("es-CO")}`,
       ].join("\n");
 
-      const numeroDestino = (import.meta.env.VITE_WHATSAPP_PHONE || "").replace(/\D/g, "");
+      const numeroDestino = (import.meta.env.VITE_WHATSAPP_PHONE || "573151635851").replace(/\D/g, "");
       const urlWhatsApp = numeroDestino
         ? `https://wa.me/${numeroDestino}?text=${encodeURIComponent(mensaje)}`
         : `https://wa.me/?text=${encodeURIComponent(mensaje)}`;
 
       window.open(urlWhatsApp, "_blank", "noopener,noreferrer");
       setCarrito([]);
-      setNombreCliente("");
-      setTelefonoCliente("");
       setDireccionEnvio("");
+      setErrorDireccion(false);
       cerrarCarrito();
       notify({
         title: "Pedido registrado",
@@ -153,9 +195,16 @@ export const CartDrawer = ({ carrito, setCarrito, isCarritoAbierto, cerrarCarrit
         }`}
       >
         <div className="p-6 border-b border-gray-100 flex justify-between items-center bg-gray-50/50">
-          <h2 className="text-base font-bold text-gray-900 tracking-wider uppercase">
-            Tu Pedido ({carrito.length})
-          </h2>
+          <div>
+            <h2 className="text-base font-bold text-gray-900 tracking-wider uppercase">
+              Tu Pedido ({carrito.length})
+            </h2>
+            {esPedidoMayorista && (
+              <p className="text-[10px] font-bold uppercase text-rose-600">
+                Mínimo mayorista: ${MINIMO_MAYORISTA.toLocaleString("es-CO")}
+              </p>
+            )}
+          </div>
 
           <button
             onClick={cerrarCarrito}
@@ -224,56 +273,61 @@ export const CartDrawer = ({ carrito, setCarrito, isCarritoAbierto, cerrarCarrit
                 </div>
               ))}
 
-              {/* SECCIÓN DE SUGERENCIAS */}
               {sugerenciasFiltradas.length > 0 && (
                 <div className="pt-6 pb-2 space-y-3">
                   <h3 className="text-[10px] font-black uppercase tracking-widest text-gray-400">
                     ¿Te falta algo?
                   </h3>
-                  {sugerenciasFiltradas.map((sug) => (
-                    <div
-                      key={sug.id}
-                      className="flex items-center justify-between border border-gray-100 p-2.5 rounded-xl bg-gray-50/50 hover:bg-gray-50 transition"
-                    >
-                      <div className="flex items-center gap-3">
-                        <img
-                          src={resolveImageUrl(sug.imagen)}
-                          className="w-10 h-10 object-cover rounded-md bg-white border border-gray-100"
-                        />
-                        <div>
-                          <h4 className="text-[10px] font-bold uppercase text-gray-900 truncate w-32">
-                            {sug.nombre}
-                          </h4>
-                          <p className="text-[10px] text-rose-500 font-bold">
-                            ${sug.precio.toLocaleString("es-CO")}
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        onClick={() =>
-                          setCarrito([
-                            ...carrito,
-                            {
-                              ...sug,
-                              idCarrito: `${sug.id}-${sug.tonos?.[0] || ""}`,
-                              tonoSeleccionado: sug.tonos?.[0],
-                              cantidad: 1,
-                            },
-                          ])
-                        }
-                        className="text-[10px] bg-gray-900 text-white font-bold uppercase px-3 py-1.5 rounded-lg hover:bg-rose-600 transition"
+                  {sugerenciasFiltradas.map((sug) => {
+                    const precioSug = esPedidoMayorista
+                      ? Number(sug.precio_al_mayor ?? sug.precio_mayor ?? sug.precio)
+                      : Number(sug.precio);
+                    return (
+                      <div
+                        key={sug.id}
+                        className="flex items-center justify-between border border-gray-100 p-2.5 rounded-xl bg-gray-50/50 hover:bg-gray-50 transition"
                       >
-                        Añadir
-                      </button>
-                    </div>
-                  ))}
+                        <div className="flex items-center gap-3">
+                          <img
+                            src={resolveImageUrl(sug.imagen)}
+                            className="w-10 h-10 object-cover rounded-md bg-white border border-gray-100"
+                          />
+                          <div>
+                            <h4 className="text-[10px] font-bold uppercase text-gray-900 truncate w-32">
+                              {sug.nombre}
+                            </h4>
+                            <p className="text-[10px] text-rose-500 font-bold">
+                              ${precioSug.toLocaleString("es-CO")}
+                            </p>
+                          </div>
+                        </div>
+                        <button
+                          onClick={() =>
+                            setCarrito([
+                              ...carrito,
+                              {
+                                ...sug,
+                                precio: precioSug,
+                                esMayorista: esPedidoMayorista,
+                                idCarrito: `${sug.id}-${sug.tonos?.[0] || ""}`,
+                                tonoSeleccionado: sug.tonos?.[0],
+                                cantidad: 1,
+                              },
+                            ])
+                          }
+                          className="text-[10px] bg-gray-900 text-white font-bold uppercase px-3 py-1.5 rounded-lg hover:bg-rose-600 transition"
+                        >
+                          Añadir
+                        </button>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </>
           )}
         </div>
 
-        {/* Checkout y Formulario */}
         {carrito.length > 0 && (
           <div className="p-6 bg-gray-50 border-t border-gray-100 space-y-4 shadow-[0_-10px_30px_rgba(0,0,0,0.02)] z-10">
             <div className="space-y-2 bg-white p-4 rounded-xl border border-gray-500 shadow-sm">
@@ -285,20 +339,49 @@ export const CartDrawer = ({ carrito, setCarrito, isCarritoAbierto, cerrarCarrit
                 className="w-full border border-gray-400 rounded-lg p-2.5 text-xs focus:outline-none focus:border-rose-400 bg-gray-50"
               />
               <input
-                type="number"
+                type="text"
                 placeholder="Teléfono"
                 value={telefonoCliente}
                 onChange={(e) => setTelefonoCliente(e.target.value)}
                 className="w-full border border-gray-400 rounded-lg p-2.5 text-xs focus:outline-none focus:border-rose-400 bg-gray-50"
               />
-              <input
-                type="text"
-                placeholder="Dirección de Envío"
-                value={direccionEnvio}
-                onChange={(e) => setDireccionEnvio(e.target.value)}
-                className="w-full border border-gray-400 rounded-lg p-2.5 text-xs focus:outline-none focus:border-rose-400 bg-gray-50"
-              />
+              <div>
+                <input
+                  ref={direccionInputRef}
+                  type="text"
+                  placeholder="Dirección de Envío *"
+                  value={direccionEnvio}
+                  onChange={(e) => {
+                    setDireccionEnvio(e.target.value);
+                    if (errorDireccion && e.target.value.trim()) setErrorDireccion(false);
+                  }}
+                  className={`w-full rounded-lg p-2.5 text-xs focus:outline-none transition ${
+                    errorDireccion
+                      ? "border-2 border-red-500 bg-red-50 text-red-900 ring-2 ring-red-200 placeholder-red-400"
+                      : "border border-gray-400 bg-gray-50 focus:border-rose-400"
+                  }`}
+                />
+                {errorDireccion && (
+                  <p className="text-[11px] font-bold text-red-600 mt-1">
+                    La dirección de envío es obligatoria.
+                  </p>
+                )}
+              </div>
             </div>
+
+            {incumpleMinimoMayorista && (
+              <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-3 text-xs flex items-start gap-2">
+                <AlertTriangle size={16} className="text-amber-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-bold">
+                    Pedido mínimo mayorista: ${MINIMO_MAYORISTA.toLocaleString("es-CO")}
+                  </p>
+                  <p className="text-[11px]">
+                    Te faltan <strong>${faltaParaMinimo.toLocaleString("es-CO")}</strong> para poder generar tu pedido.
+                  </p>
+                </div>
+              </div>
+            )}
 
             <div className="flex justify-between items-end px-1">
               <span className="text-xs text-gray-600 font-bold uppercase tracking-wider">Subtotal</span>
@@ -307,10 +390,17 @@ export const CartDrawer = ({ carrito, setCarrito, isCarritoAbierto, cerrarCarrit
 
             <button
               onClick={finalizarPedido}
-              disabled={cargando}
-              className="w-full bg-emerald-600 text-white py-4 text-xs font-bold uppercase tracking-widest flex items-center justify-center gap-2 hover:bg-emerald-700 transition shadow-lg shadow-emerald-100 rounded-xl disabled:bg-gray-300"
+              disabled={cargando || incumpleMinimoMayorista}
+              className="w-full bg-emerald-600 text-white py-4 text-xs font-bold uppercase tracking-widest flex items-center justify-center gap-2 hover:bg-emerald-700 transition shadow-lg shadow-emerald-100 rounded-xl disabled:bg-gray-300 disabled:shadow-none disabled:cursor-not-allowed"
             >
-              <Send size={16} /> {cargando ? "Registrando..." : "Generar Pedido y Abrir WhatsApp"}
+              <Send size={16} />
+              {cargando
+                ? "Registrando..."
+                : incumpleMinimoMayorista
+                ? `Mínimo $${MINIMO_MAYORISTA.toLocaleString("es-CO")}`
+                : esPedidoMayorista
+                ? "Generar Pedido y Continuar por WhatsApp"
+                : "Generar Pedido y Abrir WhatsApp"}
             </button>
           </div>
         )}
